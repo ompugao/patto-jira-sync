@@ -61,6 +61,7 @@ type Config struct {
 	Project     string
 	JQL         string
 	File        string
+	AcliPath    string
 	DryRun      bool
 	KeyPattern  *regexp.Regexp
 }
@@ -86,8 +87,8 @@ var (
 
 // --- acli runner ---
 
-func runAcli(args ...string) ([]byte, error) {
-	cmd := exec.Command("acli", append([]string{"jira"}, args...)...)
+func runAcli(cfg *Config, args ...string) ([]byte, error) {
+	cmd := exec.Command(cfg.AcliPath, append([]string{"jira"}, args...)...)
 	out, err := cmd.Output()
 	if err != nil {
 		if ee, ok := err.(*exec.ExitError); ok {
@@ -101,7 +102,7 @@ func runAcli(args ...string) ([]byte, error) {
 // --- Jira fetching ---
 
 func fetchSprintIssues(cfg *Config) ([]Issue, error) {
-	out, err := runAcli("workitem", "search", "--jql", cfg.JQL, "--fields", "key,summary,status,issuetype", "--json")
+	out, err := runAcli(cfg, "workitem", "search", "--jql", cfg.JQL, "--fields", "key,summary,status,issuetype", "--json")
 	if err != nil {
 		return nil, err
 	}
@@ -123,8 +124,8 @@ func fetchSprintIssues(cfg *Config) ([]Issue, error) {
 	return issues, nil
 }
 
-func fetchParentKey(issueKey string) (string, error) {
-	out, err := runAcli("workitem", "view", issueKey, "--fields", "*all", "--json")
+func fetchParentKey(cfg *Config, issueKey string) (string, error) {
+	out, err := runAcli(cfg, "workitem", "view", issueKey, "--fields", "*all", "--json")
 	if err != nil {
 		return "", err
 	}
@@ -139,12 +140,12 @@ func fetchParentKey(issueKey string) (string, error) {
 	return "", nil
 }
 
-func resolveParents(issues []Issue) error {
+func resolveParents(cfg *Config, issues []Issue) error {
 	for i := range issues {
 		if !issues[i].IsSubtask {
 			continue
 		}
-		key, err := fetchParentKey(issues[i].Key)
+		key, err := fetchParentKey(cfg, issues[i].Key)
 		if err != nil {
 			return err
 		}
@@ -224,7 +225,7 @@ func doSync(cfg *Config) error {
 	}
 
 	fmt.Printf("Found %d issues. Resolving parent/subtask relationships...\n", len(issues))
-	if err := resolveParents(issues); err != nil {
+	if err := resolveParents(cfg, issues); err != nil {
 		return err
 	}
 
@@ -428,12 +429,17 @@ Flags:
   --site <host>       Jira site hostname (e.g. myteam.atlassian.net)  [required]
   --project <key>     Jira project key (e.g. PROJ)                    [required]
   --jql <query>       Custom JQL query (overrides default sprint query)
+  --acli <path>       Path to acli binary (default: "acli" from PATH)
   --dry-run           Show what would change without writing the file
   -h, --help          Show this help
 
 Examples:
   # Sync active sprint tasks for project PROJ
   patto-jira-sync --site myteam.atlassian.net --project PROJ tasks.pn
+
+  # Use a specific acli binary (e.g. installed via mise)
+  patto-jira-sync --acli ~/.local/share/mise/shims/acli \
+    --site myteam.atlassian.net --project PROJ tasks.pn
 
   # Dry run with custom JQL
   patto-jira-sync --site myteam.atlassian.net --project PROJ \
@@ -472,6 +478,12 @@ func parseArgs(args []string) (*Config, error) {
 				return nil, fmt.Errorf("--jql requires a value")
 			}
 			cfg.JQL = args[i]
+		case "--acli":
+			i++
+			if i >= len(args) {
+				return nil, fmt.Errorf("--acli requires a value")
+			}
+			cfg.AcliPath = args[i]
 		default:
 			if strings.HasPrefix(args[i], "-") {
 				return nil, fmt.Errorf("unknown flag: %s", args[i])
@@ -499,6 +511,10 @@ func parseArgs(args []string) (*Config, error) {
 	}
 
 	cfg.KeyPattern = regexp.MustCompile(`\b` + regexp.QuoteMeta(cfg.Project) + `-\d+\b`)
+
+	if cfg.AcliPath == "" {
+		cfg.AcliPath = "acli"
+	}
 
 	return cfg, nil
 }
